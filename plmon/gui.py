@@ -2,6 +2,7 @@
 
 import os
 import queue
+import subprocess
 import threading
 from datetime import datetime
 
@@ -9,7 +10,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from . import alerts, core
-from .csvlog import export_csv
+from .csvlog import DailyCsvLogger, default_log_dir, export_csv
 from .graph import format_tick, nice_ticks
 
 COLORS = {
@@ -40,6 +41,7 @@ class App:
         self._after_ids = {}
         self._ui_queue = queue.Queue()  # ワーカースレッド -> UI スレッドへの依頼
         self.alerts = alerts.AlertMonitor()
+        self.logger = None  # DailyCsvLogger（自動ログ有効時）
         self.history_win = None
         self.graph_span = tk.IntVar(value=120)
 
@@ -94,6 +96,25 @@ class App:
             var.trace_add("write", lambda *a: self._debounce("probe", self._apply_probe_settings))
         self.window_var.trace_add("write", lambda *a: self._apply_window())
 
+        # 自動ログ
+        logf = ttk.Frame(self.root, padding=(10, 0, 10, 8))
+        logf.pack(fill="x")
+        ttk.Label(logf, text="自動ログ").pack(side="left", padx=(0, 8))
+        self.log_enabled_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(logf, text="日付ごとにCSV保存", variable=self.log_enabled_var,
+                        command=self._apply_logging).pack(side="left")
+        self.log_dir_var = tk.StringVar(value=default_log_dir())
+        ttk.Entry(logf, textvariable=self.log_dir_var, width=36,
+                  state="readonly").pack(side="left", padx=6)
+        ttk.Button(logf, text="参照…", command=self.choose_log_dir).pack(side="left")
+        ttk.Button(logf, text="フォルダを開く", command=self.open_log_dir).pack(side="left", padx=4)
+        ttk.Label(logf, text="保持日数").pack(side="left", padx=(8, 2))
+        self.retention_var = tk.StringVar(value="0")
+        ttk.Spinbox(logf, from_=0, to=3650, increment=1, textvariable=self.retention_var,
+                    width=5).pack(side="left")
+        ttk.Label(logf, text="(0=無期限)", foreground=COLORS["sub"]).pack(side="left", padx=2)
+        self.retention_var.trace_add("write", lambda *a: self._apply_retention())
+
         ctrl = ttk.Frame(self.root, padding=(10, 0))
         ctrl.pack(fill="x")
         self.start_btn = ttk.Button(ctrl, text="▶ 測定開始", command=self.toggle)
@@ -106,6 +127,10 @@ class App:
         sbar.pack(side="bottom", fill="x")
         self.status_var = tk.StringVar(value="停止中")
         ttk.Label(sbar, textvariable=self.status_var, foreground=COLORS["sub"]).pack(side="left")
+        self.log_status_var = tk.StringVar()
+        self.log_status_label = ttk.Label(sbar, textvariable=self.log_status_var,
+                                          foreground=COLORS["sub"])
+        self.log_status_label.pack(side="right")
 
         ttk.Separator(ctrl, orient="vertical").pack(side="left", fill="y", padx=10)
         ttk.Label(ctrl, text="アラート: 直近損失率").pack(side="left")
@@ -182,6 +207,9 @@ class App:
     def _threshold(self):
         return self._num(self.threshold_var, 5.0, 0.1, 100.0)
 
+    def _retention(self):
+        return self._num(self.retention_var, 0, 0, 3650, int)
+
     def _debounce(self, key, func, ms=600):
         """入力途中の値で何度も再始動しないよう、入力が止まってから反映する。"""
         if key in self._after_ids:
@@ -204,7 +232,7 @@ class App:
         self.tree.insert("", "end", iid=t.id,
                          values=(t.label, t.mode, "-", 0, 0, "-", "-", "-", "-", "-", "-", 0))
         if self.running:
-            t.start()
+            t.start(self._on_result)
         return t
 
     def add_target(self):
@@ -252,7 +280,7 @@ class App:
                 messagebox.showinfo("ターゲットなし", "測定対象を追加してください")
                 return
             for t in self.targets:
-                t.start()
+                t.start(self._on_result)
             self.running = True
             self.start_btn.config(text="■ 停止")
             self.status_var.set("測定中…")
@@ -292,11 +320,71 @@ class App:
         if err:
             messagebox.showerror("保存エラー", err)
 
+    # ---- 自動ログ ----
+    def _on_result(self, target, ts, res):
+        """ワーカースレッドから呼ばれる。キューに積むだけ。"""
+        lg = self.logger
+        if lg is not None:
+            lg.log_sample(ts, target.label, target.mode, res.rtt, res.error)
+
+    def _apply_logging(self):
+        old = self.logger
+        if self.log_enabled_var.get():
+            if old is not None and old.directory == self.log_dir_var.get():
+                return
+            lg = DailyCsvLogger(self.log_dir_var.get(), retention_days=self._retention())
+            lg.start()
+            self.logger = lg
+        else:
+            self.logger = None
+        if old is not None:  # 残りの書き出しを待つので UI スレッドでは join しない
+            threading.Thread(target=old.stop, daemon=True).start()
+        self._update_log_status()
+
+    def _apply_retention(self):
+        if self.logger is not None:
+            self.logger.retention_days = self._retention()
+
+    def choose_log_dir(self):
+        path = filedialog.askdirectory(initialdir=self.log_dir_var.get(), mustexist=False,
+                                       title="ログの保存先フォルダ")
+        if path:
+            self.log_dir_var.set(os.path.normpath(path))
+            if self.log_enabled_var.get():
+                self._apply_logging()
+
+    def open_log_dir(self):
+        path = self.log_dir_var.get()
+        try:
+            os.makedirs(path, exist_ok=True)
+            if core.IS_WINDOWS:
+                os.startfile(path)  # noqa: S606 (フォルダを開くだけ)
+            else:
+                subprocess.Popen(["open" if core.IS_MAC else "xdg-open", path],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as e:
+            messagebox.showerror("フォルダを開けません", str(e))
+
+    def _update_log_status(self):
+        lg = self.logger
+        if lg is None:
+            self.log_status_var.set("自動ログ: オフ")
+            self.log_status_label.config(foreground=COLORS["sub"])
+        elif lg.last_error:
+            self.log_status_var.set(f"ログ書き込みエラー: {lg.last_error}")
+            self.log_status_label.config(foreground=COLORS["loss"])
+        else:
+            name = os.path.basename(lg.current_path) if lg.current_path else "（待機中）"
+            extra = f"  欠落 {lg.dropped}件" if lg.dropped else ""
+            self.log_status_var.set(f"自動ログ: {name}  {lg.rows_written}行{extra}")
+            self.log_status_label.config(foreground=COLORS["warn"] if lg.dropped else COLORS["sub"])
+
     # ---- 表示更新 ----
     def _tick(self):
         self._drain_ui_queue()
         snaps = self._refresh()
         self._check_alerts(snaps)
+        self._update_log_status()
         self._draw_graph()
         self.root.after(TICK_MS, self._tick)
 
@@ -322,6 +410,8 @@ class App:
 
     def _on_alert_event(self, ev):
         title, msg = alerts.describe(ev)
+        if self.logger is not None:
+            self.logger.log_alert(ev.ts, ev.label, ev.kind, ev.loss, ev.threshold)
         self.status_var.set(f"{datetime.fromtimestamp(ev.ts):%H:%M:%S} {title}")
         if ev.kind == alerts.RAISED and self.sound_var.get():
             self.root.bell()
@@ -467,6 +557,8 @@ class App:
     def _on_close(self):
         for t in self.targets:
             t.stop()
+        if self.logger is not None:
+            self.logger.stop(timeout=2.0)  # 終了時だけは書き出しを待つ
         self.root.destroy()
 
 
