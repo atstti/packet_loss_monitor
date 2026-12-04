@@ -28,6 +28,9 @@ COLORS = {
     "alert_bg": "#fee2e2",
 }
 TICK_MS = 500
+# 重ね表示の系列色（赤はロス表示専用なので使わない）
+SERIES_COLORS = ("#2563eb", "#ea580c", "#059669", "#9333ea", "#0891b2", "#ca8a04",
+                 "#db2777", "#4b5563")
 
 
 class App:
@@ -49,6 +52,7 @@ class App:
         self._loading = False  # 設定反映中は自動保存しない
         self.graph_unit = "count"
         self.graph_span = tk.IntVar(value=120)
+        self.hidden_ids = set()  # 重ね表示で非表示にしたターゲット
 
         self._build_ui()
         self._load_startup_config()
@@ -198,7 +202,7 @@ class App:
         gbar.pack(fill="x")
         self.graph_title = tk.StringVar(value="（ターゲットを選択するとグラフが表示されます）")
         ttk.Label(gbar, textvariable=self.graph_title).pack(side="left")
-        # 表示範囲: [直近N回 | 直近N分] + 範囲
+        # 重ね表示 / 表示範囲: [直近N回 | 直近N分] + 範囲
         self.span_text_var = tk.StringVar()
         self.span_cb = ttk.Combobox(gbar, textvariable=self.span_text_var, width=7,
                                     state="readonly")
@@ -210,6 +214,9 @@ class App:
         ttk.Radiobutton(gbar, text="回数", value="count", variable=self.unit_var,
                         command=self._on_unit_changed).pack(side="right")
         ttk.Label(gbar, text="表示範囲:").pack(side="right", padx=(0, 4))
+        self.overlay_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(gbar, text="全ターゲットを重ねる", variable=self.overlay_var,
+                        command=self._on_graph_option).pack(side="right", padx=(0, 14))
         self._sync_span_widgets()
 
         self.canvas = tk.Canvas(self.root, bg=COLORS["panel"], highlightthickness=1,
@@ -307,6 +314,7 @@ class App:
         t.stop()
         self.targets.remove(t)
         self.alerts.forget(t.id)
+        self.hidden_ids.discard(t.id)
         if self.tree.exists(t.id):
             self.tree.delete(t.id)
 
@@ -329,7 +337,8 @@ class App:
                       "sound": self.sound_var.get()},
             "log": {"enabled": self.log_enabled_var.get(), "dir": self.log_dir_var.get(),
                     "retention_days": self._retention()},
-            "graph": {"unit": self.graph_unit, "span": self.graph_span.get(), "overlay": False},
+            "graph": {"unit": self.graph_unit, "span": self.graph_span.get(),
+                      "overlay": self.overlay_var.get()},
         }
 
     def _apply_config(self, cfg):
@@ -352,6 +361,8 @@ class App:
             self.graph_unit = cfg["graph"]["unit"]
             self.graph_span.set(cfg["graph"]["span"])
             self._sync_span_widgets()
+            self.overlay_var.set(cfg["graph"]["overlay"])
+            self.hidden_ids.clear()
             for td in cfg["targets"]:
                 self._add_target_obj(td["host"], td["mode"], td["port"], td["interval"],
                                      td["timeout_ms"])
@@ -693,7 +704,12 @@ class App:
             return self.targets[0] if (fallback and self.targets) else None
         return self._target_by_id(sel[0])
 
-    GRAPH_MARGIN = (56, 15, 20, 26)  # left, right, top, bottom
+    def _margin(self):
+        """left, right, top, bottom。重ね表示では右側を凡例に使う。"""
+        return (56, 210 if self.overlay_var.get() else 15, 20, 26)
+
+    def _color_of(self, t):
+        return SERIES_COLORS[self.targets.index(t) % len(SERIES_COLORS)]
 
     def _draw_graph(self):
         c = self.canvas
@@ -705,8 +721,11 @@ class App:
         if t is None:
             self.graph_title.set("（ターゲットを追加してください）")
             return
+        if self.overlay_var.get():
+            self._draw_overlay(c, w, h)
+            return
         unit, span, now = self.graph_unit, self.graph_span.get(), time.time()
-        ml, mr, mt, mb = self.GRAPH_MARGIN
+        ml, mr, mt, mb = self._margin()
         pw, ph = w - ml - mr, h - mt - mb
 
         data = select_history(t.stats, unit, span, now)
@@ -724,13 +743,92 @@ class App:
             c.create_line(X, mt, X, mt + ph, fill=COLORS["loss"], width=loss_w)
         self._draw_segments(c, ser.segments, ymax, COLORS["line"])
 
+    def _draw_overlay(self, c, w, h):
+        """全ターゲットを1枚に重ねる。ロスは上部のレーンにターゲット色で表示。"""
+        unit, span, now = self.graph_unit, self.graph_span.get(), time.time()
+        ml, mr, mt, mb = self._margin()
+        pw, ph = w - ml - mr, h - mt - mb
+        selected = self._selected_target(fallback=False)
+        shown = [t for t in self.targets if t.id not in self.hidden_ids]
+
+        rows = []  # (target, series, 表示範囲の件数, ロス数, 平均)
+        for t in self.targets:
+            data = select_history(t.stats, unit, span, now)
+            ser = build_series(data, unit, span, pw, now, gap_s=self._gap_seconds(t))
+            rtts = [r for _, r in data if r is not None]
+            rows.append((t, ser, len(data), len(data) - len(rtts),
+                         sum(rtts) / len(rtts) if rtts else None))
+
+        # ロス用レーンの分だけ上を空ける
+        lane_h = 6
+        band = lane_h * len(shown) + 4 if shown else 0
+        vmax = max((ser.vmax for t, ser, *_ in rows if t in shown and ser.vmax), default=None)
+        usable = max(0.3, (ph - band) / ph)
+        ymax, ystep = nice_ticks((vmax * 1.05 if vmax else 10) / usable)
+        self._draw_axes(c, w, ymax, ystep, unit, span, now)
+
+        for lane, t in enumerate(shown):
+            ser = next(r[1] for r in rows if r[0] is t)
+            color = self._color_of(t)
+            y0 = mt + 2 + lane * lane_h
+            for x in ser.losses:
+                X = ml + x * pw
+                c.create_rectangle(X - 1, y0, X + 1, y0 + lane_h - 2, fill=color, outline="")
+        if shown:
+            c.create_line(ml, mt + band, w - mr, mt + band, fill=COLORS["grid"], dash=(1, 3))
+        # 選択中のターゲットを最後に太く描いて前面に
+        for t in sorted(shown, key=lambda x: x is selected):
+            ser = next(r[1] for r in rows if r[0] is t)
+            self._draw_segments(c, ser.segments, ymax, self._color_of(t),
+                                width=3 if t is selected else 1.5)
+
+        # 凡例（クリックで表示/非表示）
+        lx, ly = w - mr + 12, mt
+        c.create_text(lx, ly, text="凡例（クリックで表示切替）", anchor="nw",
+                      fill=COLORS["sub"], font=("TkDefaultFont", 8))
+        ly += 18
+        for t, ser, n, lost, avg in rows:
+            hidden = t.id in self.hidden_ids
+            color = "#d1d5db" if hidden else self._color_of(t)
+            tag = f"legend-{t.id}"
+            # 行全体をクリック可能にする背景（塗りが無いと Tk は輪郭しか反応しない）
+            c.create_rectangle(lx - 4, ly - 2, w - 4, ly + 32, outline="", fill=COLORS["panel"],
+                               tags=(tag,))
+            c.create_rectangle(lx, ly + 3, lx + 14, ly + 11, fill=color, outline="", tags=(tag,))
+            name = t.label if len(t.label) <= 22 else t.label[:21] + "…"
+            c.create_text(lx + 20, ly, text=name, anchor="nw", tags=(tag,),
+                          fill=COLORS["sub"] if hidden else COLORS["text"],
+                          font=("TkDefaultFont", 9, "bold" if t is selected else "normal"))
+            loss = f"{lost / n * 100:.1f}%" if n else "-"
+            avg_s = f"{avg:.1f}ms" if avg is not None else "-"
+            small = ("TkDefaultFont", 8)
+            loss_item = c.create_text(lx + 20, ly + 16, text=f"ロス {loss}", anchor="nw", tags=(tag,),
+                                      fill=COLORS["loss"] if lost and not hidden else COLORS["sub"],
+                                      font=small)
+            c.create_text(c.bbox(loss_item)[2] + 8, ly + 16, text=f"平均 {avg_s}", anchor="nw",
+                          tags=(tag,), fill=COLORS["sub"], font=small)
+            c.tag_bind(tag, "<Button-1>", lambda e, tid=t.id: self._toggle_series(tid))
+            ly += 38
+
+        title = "全ターゲット比較  上部の帯＝各ターゲットのロス"
+        if unit == "count" and len({t.interval for t in shown}) > 1:
+            title += "  ※間隔が異なるため「時間」表示がおすすめです"
+        self.graph_title.set(title)
+
+    def _toggle_series(self, tid):
+        if tid in self.hidden_ids:
+            self.hidden_ids.discard(tid)
+        else:
+            self.hidden_ids.add(tid)
+        self._draw_graph()
+
     @staticmethod
     def _gap_seconds(t):
         """これ以上データが空いたら測定停止とみなして線を切る。"""
         return max(3 * t.interval, t.interval + t.timeout_ms / 1000 + 2)
 
     def _draw_segments(self, c, segments, ymax, color, width=2):
-        ml, mr, mt, mb = self.GRAPH_MARGIN
+        ml, mr, mt, mb = self._margin()
         pw = c.winfo_width() - ml - mr
         ph = c.winfo_height() - mt - mb
         for seg in segments:
@@ -742,7 +840,7 @@ class App:
                 c.create_oval(x - 2, y - 2, x + 2, y + 2, fill=color, outline="")
 
     def _draw_axes(self, c, w, ymax, ystep, unit, span, now):
-        ml, mr, mt, mb = self.GRAPH_MARGIN
+        ml, mr, mt, mb = self._margin()
         h = c.winfo_height()
         pw, ph = w - ml - mr, h - mt - mb
         font = ("TkDefaultFont", 8)
