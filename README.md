@@ -90,6 +90,8 @@ plmon/
   graph.py    グラフ用の計算（目盛り、表示範囲の切り出し、ピクセル単位の集約）
   gui.py      Tkinter の画面
 tests/        pytest による単体テスト（GUI 以外）
+assets/       アイコン（exe 用 .ico / Mac 用 .icns）。plmon/assets/icon.png はウィンドウ用
+tools/make_icon.py  アイコン生成スクリプト（開発用、Pillow が必要）
 ```
 
 ## テスト

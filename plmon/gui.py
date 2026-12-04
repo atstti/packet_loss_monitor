@@ -54,6 +54,7 @@ class App:
         self.graph_span = tk.IntVar(value=120)
         self.hidden_ids = set()  # 重ね表示で非表示にしたターゲット
 
+        self._set_window_icon()
         self._build_ui()
         self._load_startup_config()
         self._refresh()
@@ -61,6 +62,15 @@ class App:
         self.root.after(TICK_MS, self._tick)
 
     # ---- UI構築 ----
+    def _set_window_icon(self):
+        """ウィンドウ / タスクバー / Dock のアイコン（無くても起動には影響しない）。"""
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "icon.png")
+        try:
+            self._icon = tk.PhotoImage(file=path)  # 参照を保持しないと消える
+            self.root.iconphoto(True, self._icon)
+        except (tk.TclError, OSError):
+            self._icon = None
+
     def _build_menu(self):
         menubar = tk.Menu(self.root)
         filem = tk.Menu(menubar, tearoff=False)

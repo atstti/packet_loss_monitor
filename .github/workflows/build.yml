@@ -41,7 +41,12 @@ jobs:
       - name: Build Windows exe
         run: >
           pyinstaller --noconfirm --onefile --windowed
-          --name PacketLossMonitor --paths . packet_loss_monitor.py
+          --name PacketLossMonitor --icon assets/icon.ico
+          --add-data "plmon/assets;plmon/assets"
+          --paths . packet_loss_monitor.py
+      - name: Check bundled icon
+        shell: bash
+        run: pyi-archive_viewer --list dist/PacketLossMonitor.exe | grep -F "plmon/assets/icon.png"
       - name: Smoke test (exe starts)
         shell: pwsh
         run: |
@@ -71,7 +76,12 @@ jobs:
           python -m pip install pyinstaller
           pyinstaller --noconfirm --windowed --name PacketLossMonitor \
             --osx-bundle-identifier io.github.atstti.packetlossmonitor \
+            --icon assets/icon.icns --add-data "plmon/assets:plmon/assets" \
             --paths . packet_loss_monitor.py
+      - name: Check bundled icons
+        run: |
+          find dist/PacketLossMonitor.app -name icon.png | grep -F "plmon/assets/icon.png"
+          ls dist/PacketLossMonitor.app/Contents/Resources/*.icns
       - name: Smoke test (app starts)
         run: |
           dist/PacketLossMonitor.app/Contents/MacOS/PacketLossMonitor &
