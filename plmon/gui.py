@@ -9,7 +9,7 @@ from datetime import datetime
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from . import alerts, core
+from . import alerts, config, core
 from .csvlog import DailyCsvLogger, default_log_dir, export_csv
 from .graph import format_tick, nice_ticks
 
@@ -29,13 +29,14 @@ TICK_MS = 500
 
 
 class App:
-    def __init__(self, root):
+    def __init__(self, root, config_path=None):
         self.root = root
         root.title("Packet Loss Monitor")
-        root.geometry("1000x680")
-        root.minsize(820, 560)
+        root.geometry("1080x720")
+        root.minsize(900, 600)
         root.configure(bg=COLORS["bg"])
 
+        self.config_path = config_path or config.default_config_path()
         self.targets = []
         self.running = False
         self._after_ids = {}
@@ -43,60 +44,88 @@ class App:
         self.alerts = alerts.AlertMonitor()
         self.logger = None  # DailyCsvLogger（自動ログ有効時）
         self.history_win = None
+        self._loading = False  # 設定反映中は自動保存しない
+        self.graph_unit = "count"
         self.graph_span = tk.IntVar(value=120)
 
         self._build_ui()
-        self._add_target_obj("8.8.8.8", "ICMP", 443)
-        self._add_target_obj("1.1.1.1", "ICMP", 443)
+        self._load_startup_config()
         self._refresh()
         root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.after(TICK_MS, self._tick)
 
     # ---- UI構築 ----
+    def _build_menu(self):
+        menubar = tk.Menu(self.root)
+        filem = tk.Menu(menubar, tearoff=False)
+        filem.add_command(label="設定をエクスポート…", command=self.export_config)
+        filem.add_command(label="設定をインポート…", command=self.import_config)
+        filem.add_separator()
+        filem.add_command(label="測定データをCSV保存…", command=self.save_csv)
+        filem.add_separator()
+        filem.add_command(label="終了", command=self._on_close)
+        menubar.add_cascade(label="ファイル", menu=filem)
+        optm = tk.Menu(menubar, tearoff=False)
+        self.autostart_var = tk.BooleanVar(value=False)
+        optm.add_checkbutton(label="起動時に測定を自動開始", variable=self.autostart_var,
+                             command=self._schedule_autosave)
+        optm.add_command(label="設定ファイルの場所を開く", command=self.open_config_dir)
+        menubar.add_cascade(label="設定", menu=optm)
+        self.root.config(menu=menubar)
+
     def _build_ui(self):
         style = ttk.Style()
         style.configure("Treeview", rowheight=26)
+        self._build_menu()
 
-        top = ttk.Frame(self.root, padding=10)
+        # 1行目: ターゲットの追加・編集
+        top = ttk.Frame(self.root, padding=(10, 10, 10, 6))
         top.pack(fill="x")
-
-        ttk.Label(top, text="ターゲット").grid(row=0, column=0, sticky="w")
+        ttk.Label(top, text="ターゲット").pack(side="left")
         self.host_var = tk.StringVar()
-        entry = ttk.Entry(top, textvariable=self.host_var, width=28)
-        entry.grid(row=0, column=1, padx=6)
+        entry = ttk.Entry(top, textvariable=self.host_var, width=22)
+        entry.pack(side="left", padx=(4, 6))
         entry.bind("<Return>", lambda e: self.add_target())
-
         self.mode_var = tk.StringVar(value="ICMP")
         ttk.Combobox(top, textvariable=self.mode_var, values=core.MODES,
-                     width=6, state="readonly").grid(row=0, column=2)
-
-        ttk.Label(top, text="ポート").grid(row=0, column=3, padx=(10, 2))
+                     width=6, state="readonly").pack(side="left")
+        ttk.Label(top, text="ポート").pack(side="left", padx=(10, 2))
         self.port_var = tk.StringVar(value="443")
-        ttk.Entry(top, textvariable=self.port_var, width=6).grid(row=0, column=4)
-
-        ttk.Button(top, text="追加", command=self.add_target).grid(row=0, column=5, padx=8)
-        ttk.Button(top, text="選択を削除", command=self.remove_target).grid(row=0, column=6)
-
-        ttk.Label(top, text="間隔(秒)").grid(row=1, column=0, sticky="w", pady=(8, 0))
+        ttk.Entry(top, textvariable=self.port_var, width=6).pack(side="left")
+        ttk.Label(top, text="間隔(秒)").pack(side="left", padx=(10, 2))
         self.interval_var = tk.StringVar(value="1.0")
-        ttk.Spinbox(top, from_=0.2, to=60, increment=0.1, textvariable=self.interval_var,
-                    width=7).grid(row=1, column=1, sticky="w", padx=6, pady=(8, 0))
-
-        ttk.Label(top, text="タイムアウト(ms)").grid(row=1, column=2, columnspan=2, sticky="e", pady=(8, 0))
+        ttk.Spinbox(top, from_=0.2, to=3600, increment=0.1, textvariable=self.interval_var,
+                    width=5).pack(side="left")
+        ttk.Label(top, text="タイムアウト(ms)").pack(side="left", padx=(10, 2))
         self.timeout_var = tk.StringVar(value="1000")
         ttk.Spinbox(top, from_=100, to=10000, increment=100, textvariable=self.timeout_var,
-                    width=7).grid(row=1, column=4, pady=(8, 0))
+                    width=6).pack(side="left")
+        ttk.Button(top, text="追加", width=6, command=self.add_target).pack(side="left", padx=(10, 0))
+        ttk.Button(top, text="選択に適用", width=10, command=self.apply_to_selected).pack(side="left", padx=4)
+        ttk.Button(top, text="削除", width=6, command=self.remove_target).pack(side="left")
 
-        ttk.Label(top, text="直近N回").grid(row=1, column=5, sticky="e", pady=(8, 0))
+        # 2行目: 集計とアラート
+        opt = ttk.Frame(self.root, padding=(10, 0, 10, 6))
+        opt.pack(fill="x")
+        ttk.Label(opt, text="直近N回").pack(side="left")
         self.window_var = tk.StringVar(value="100")
-        ttk.Spinbox(top, from_=10, to=5000, increment=10, textvariable=self.window_var,
-                    width=7).grid(row=1, column=6, pady=(8, 0))
-        # 測定中の設定変更を反映
-        for var in (self.interval_var, self.timeout_var):
-            var.trace_add("write", lambda *a: self._debounce("probe", self._apply_probe_settings))
+        ttk.Spinbox(opt, from_=10, to=5000, increment=10, textvariable=self.window_var,
+                    width=6).pack(side="left", padx=4)
+        ttk.Separator(opt, orient="vertical").pack(side="left", fill="y", padx=10)
+        ttk.Label(opt, text="アラート: 直近損失率").pack(side="left")
+        self.threshold_var = tk.StringVar(value="5")
+        ttk.Spinbox(opt, from_=0.1, to=100, increment=1, textvariable=self.threshold_var,
+                    width=5).pack(side="left", padx=2)
+        ttk.Label(opt, text="% 以上").pack(side="left")
+        self.notify_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(opt, text="デスクトップ通知", variable=self.notify_var).pack(side="left", padx=(8, 0))
+        self.sound_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(opt, text="音", variable=self.sound_var).pack(side="left", padx=(4, 0))
+        self.history_btn = ttk.Button(opt, text="アラート履歴", command=self.show_alert_history)
+        self.history_btn.pack(side="left", padx=6)
         self.window_var.trace_add("write", lambda *a: self._apply_window())
 
-        # 自動ログ
+        # 3行目: 自動ログ
         logf = ttk.Frame(self.root, padding=(10, 0, 10, 8))
         logf.pack(fill="x")
         ttk.Label(logf, text="自動ログ").pack(side="left", padx=(0, 8))
@@ -104,7 +133,7 @@ class App:
         ttk.Checkbutton(logf, text="日付ごとにCSV保存", variable=self.log_enabled_var,
                         command=self._apply_logging).pack(side="left")
         self.log_dir_var = tk.StringVar(value=default_log_dir())
-        ttk.Entry(logf, textvariable=self.log_dir_var, width=36,
+        ttk.Entry(logf, textvariable=self.log_dir_var, width=40,
                   state="readonly").pack(side="left", padx=6)
         ttk.Button(logf, text="参照…", command=self.choose_log_dir).pack(side="left")
         ttk.Button(logf, text="フォルダを開く", command=self.open_log_dir).pack(side="left", padx=4)
@@ -115,6 +144,12 @@ class App:
         ttk.Label(logf, text="(0=無期限)", foreground=COLORS["sub"]).pack(side="left", padx=2)
         self.retention_var.trace_add("write", lambda *a: self._apply_retention())
 
+        # 設定変更は自動保存
+        for var in (self.window_var, self.threshold_var, self.notify_var, self.sound_var,
+                    self.retention_var, self.log_enabled_var, self.log_dir_var):
+            var.trace_add("write", lambda *a: self._schedule_autosave())
+
+        # 4行目: 測定操作
         ctrl = ttk.Frame(self.root, padding=(10, 0))
         ctrl.pack(fill="x")
         self.start_btn = ttk.Button(ctrl, text="▶ 測定開始", command=self.toggle)
@@ -132,24 +167,11 @@ class App:
                                           foreground=COLORS["sub"])
         self.log_status_label.pack(side="right")
 
-        ttk.Separator(ctrl, orient="vertical").pack(side="left", fill="y", padx=10)
-        ttk.Label(ctrl, text="アラート: 直近損失率").pack(side="left")
-        self.threshold_var = tk.StringVar(value="5")
-        ttk.Spinbox(ctrl, from_=0.1, to=100, increment=1, textvariable=self.threshold_var,
-                    width=5).pack(side="left", padx=2)
-        ttk.Label(ctrl, text="% 以上").pack(side="left")
-        self.notify_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(ctrl, text="デスクトップ通知", variable=self.notify_var).pack(side="left", padx=(8, 0))
-        self.sound_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(ctrl, text="音", variable=self.sound_var).pack(side="left", padx=(4, 0))
-        self.history_btn = ttk.Button(ctrl, text="アラート履歴", command=self.show_alert_history)
-        self.history_btn.pack(side="left", padx=6)
-
-        cols = ("target", "mode", "state", "sent", "lost", "loss", "recent", "last", "avg",
-                "minmax", "jitter", "burst")
-        heads = ("ターゲット", "方式", "状態", "送信", "損失", "損失率", "直近損失率", "最新(ms)",
-                 "平均(ms)", "最小/最大", "ジッター", "最大連続")
-        widths = (170, 50, 55, 55, 55, 70, 90, 70, 70, 100, 70, 70)
+        cols = ("target", "mode", "conf", "state", "sent", "lost", "loss", "recent", "last",
+                "avg", "minmax", "jitter", "burst")
+        heads = ("ターゲット", "方式", "間隔 / タイムアウト", "状態", "送信", "損失", "損失率",
+                 "直近損失率", "最新(ms)", "平均(ms)", "最小/最大", "ジッター", "最大連続")
+        widths = (160, 50, 140, 50, 55, 50, 65, 80, 65, 65, 95, 60, 65)
         self.tree = ttk.Treeview(self.root, columns=cols, show="headings", height=6,
                                  selectmode="browse")
         for c, h, w in zip(cols, heads, widths):
@@ -168,7 +190,7 @@ class App:
                  font=("TkDefaultFont", 10, "bold")).pack(side="left", fill="x", expand=True,
                                                           padx=8, pady=4)
         self.tree.pack(fill="x", padx=10, pady=10)
-        self.tree.bind("<<TreeviewSelect>>", lambda e: self._draw_graph())
+        self.tree.bind("<<TreeviewSelect>>", lambda e: self._on_select())
 
         gbar = ttk.Frame(self.root, padding=(10, 0))
         gbar.pack(fill="x")
@@ -176,7 +198,7 @@ class App:
         ttk.Label(gbar, textvariable=self.graph_title).pack(side="left")
         for n in (600, 300, 120, 60):  # side=right で並べるので逆順に pack → 画面上は昇順
             ttk.Radiobutton(gbar, text=f"{n}回", value=n, variable=self.graph_span,
-                            command=self._draw_graph).pack(side="right")
+                            command=self._on_graph_option).pack(side="right")
         ttk.Label(gbar, text="表示範囲:").pack(side="right", padx=(0, 4))
 
         self.canvas = tk.Canvas(self.root, bg=COLORS["panel"], highlightthickness=1,
@@ -211,29 +233,27 @@ class App:
         return self._num(self.retention_var, 0, 0, 3650, int)
 
     def _debounce(self, key, func, ms=600):
-        """入力途中の値で何度も再始動しないよう、入力が止まってから反映する。"""
+        """入力が止まってから1回だけ実行する。"""
         if key in self._after_ids:
             self.root.after_cancel(self._after_ids[key])
         self._after_ids[key] = self.root.after(ms, func)
-
-    def _apply_probe_settings(self):
-        for t in self.targets:
-            if (t.interval, t.timeout_ms) != (self._interval(), self._timeout()):
-                t.update_settings(self._interval(), self._timeout())
 
     def _apply_window(self):
         for t in self.targets:
             t.stats.set_window(self._window())
 
     # ---- ターゲット操作 ----
-    def _add_target_obj(self, host, mode, port):
-        t = core.Target(host, mode, port, self._interval(), self._timeout(), self._window())
+    def _add_target_obj(self, host, mode, port, interval, timeout_ms):
+        t = core.Target(host, mode, port, interval, timeout_ms, self._window())
         self.targets.append(t)
-        self.tree.insert("", "end", iid=t.id,
-                         values=(t.label, t.mode, "-", 0, 0, "-", "-", "-", "-", "-", "-", 0))
+        self.tree.insert("", "end", iid=t.id, values=(t.label, t.mode, self._conf_text(t)))
         if self.running:
             t.start(self._on_result)
         return t
+
+    @staticmethod
+    def _conf_text(t):
+        return f"{t.interval:g}秒 / {t.timeout_ms}ms"
 
     def add_target(self):
         try:
@@ -246,24 +266,158 @@ class App:
         if any(t.same_endpoint(host, mode, port) for t in self.targets):
             messagebox.showinfo("重複", "同じターゲットが既に登録されています")
             return
-        self._add_target_obj(host, mode, port)
+        t = self._add_target_obj(host, mode, port, self._interval(), self._timeout())
         self.host_var.set("")
+        self.tree.selection_set(t.id)
+        self._schedule_autosave()
+
+    def apply_to_selected(self):
+        """選択中ターゲットの間隔・タイムアウトを変更（測定中ならすぐ反映）。"""
+        t = self._selected_target(fallback=False)
+        if t is None:
+            messagebox.showinfo("未選択", "一覧で変更するターゲットを選択してください")
+            return
+        t.update_settings(self._interval(), self._timeout())
+        self.tree.set(t.id, "conf", self._conf_text(t))
+        self.status_var.set(f"{t.label} の設定を変更しました（{self._conf_text(t)}）")
+        self._schedule_autosave()
+
+    def _on_select(self):
+        t = self._selected_target(fallback=False)
+        if t is not None:  # 選択したターゲットの設定を入力欄へ（「選択に適用」で編集できる）
+            self.interval_var.set(f"{t.interval:g}")
+            self.timeout_var.set(str(t.timeout_ms))
+        self._draw_graph()
 
     def _target_by_id(self, tid):
         return next((t for t in self.targets if t.id == tid), None)
 
+    def _remove(self, t):
+        t.stop()
+        self.targets.remove(t)
+        self.alerts.forget(t.id)
+        if self.tree.exists(t.id):
+            self.tree.delete(t.id)
+
     def remove_target(self):
-        sel = self.tree.selection()
-        if not sel:
+        t = self._selected_target(fallback=False)
+        if t is None:
             return
-        t = self._target_by_id(sel[0])
-        if t:
-            t.stop()
-            self.targets.remove(t)
-            self.alerts.forget(t.id)
-        self.tree.delete(sel[0])
+        self._remove(t)
         self._update_banner()
         self._draw_graph()
+        self._schedule_autosave()
+
+    # ---- 設定の保存・復元 ----
+    def _collect_config(self):
+        return {
+            "targets": [config.target_to_dict(t) for t in self.targets],
+            "window": self._window(),
+            "autostart": self.autostart_var.get(),
+            "alert": {"threshold": self._threshold(), "notify": self.notify_var.get(),
+                      "sound": self.sound_var.get()},
+            "log": {"enabled": self.log_enabled_var.get(), "dir": self.log_dir_var.get(),
+                    "retention_days": self._retention()},
+            "graph": {"unit": self.graph_unit, "span": self.graph_span.get(), "overlay": False},
+        }
+
+    def _apply_config(self, cfg):
+        """検証済みの設定を画面とターゲットに反映する。測定中なら新しい構成で継続。"""
+        self._loading = True
+        try:
+            was_running = self.running
+            if was_running:
+                self.toggle()
+            for t in list(self.targets):
+                self._remove(t)
+            self.window_var.set(str(cfg["window"]))
+            self.autostart_var.set(cfg["autostart"])
+            self.threshold_var.set(f"{cfg['alert']['threshold']:g}")
+            self.notify_var.set(cfg["alert"]["notify"])
+            self.sound_var.set(cfg["alert"]["sound"])
+            self.log_dir_var.set(cfg["log"]["dir"])
+            self.retention_var.set(str(cfg["log"]["retention_days"]))
+            self.log_enabled_var.set(cfg["log"]["enabled"])
+            self.graph_unit = cfg["graph"]["unit"]
+            self.graph_span.set(cfg["graph"]["span"])
+            for td in cfg["targets"]:
+                self._add_target_obj(td["host"], td["mode"], td["port"], td["interval"],
+                                     td["timeout_ms"])
+            self._apply_logging()
+            self._update_banner()
+            if was_running and self.targets:
+                self.toggle()
+        finally:
+            self._loading = False
+        self._refresh()
+        self._draw_graph()
+
+    def _load_startup_config(self):
+        path = self.config_path
+        try:
+            cfg, warnings = config.load(path)
+        except (ValueError, OSError) as e:
+            # 壊れた設定は退避して既定値で起動（上書きで失わないように）
+            backup = path + ".broken"
+            try:
+                os.replace(path, backup)
+            except OSError:
+                backup = None
+            cfg, warnings = config.defaults(), [
+                f"設定ファイルを読み込めませんでした: {e}",
+                f"既定の設定で起動します。元のファイル: {backup}" if backup else "既定の設定で起動します。"]
+        self._apply_config(cfg)
+        if warnings:
+            self.root.after(300, lambda: messagebox.showwarning("設定の読み込み", "\n".join(warnings)))
+        if cfg["autostart"] and self.targets:
+            self.root.after(500, lambda: None if self.running else self.toggle())
+
+    def _schedule_autosave(self):
+        if not self._loading:
+            self._debounce("autosave", self._autosave, 1000)
+
+    def _autosave(self):
+        try:
+            config.save(self.config_path, self._collect_config())
+        except OSError as e:
+            self.status_var.set(f"設定を保存できませんでした: {e}")
+
+    def export_config(self):
+        path = filedialog.asksaveasfilename(
+            title="設定をエクスポート", defaultextension=".json",
+            initialfile="packet_loss_monitor_settings.json",
+            filetypes=[("JSON", "*.json"), ("すべて", "*.*")])
+        if not path:
+            return
+        try:
+            config.save(path, self._collect_config())
+            self.status_var.set(f"設定をエクスポートしました: {os.path.basename(path)}")
+        except OSError as e:
+            messagebox.showerror("保存エラー", str(e))
+
+    def import_config(self):
+        path = filedialog.askopenfilename(title="設定をインポート",
+                                          filetypes=[("JSON", "*.json"), ("すべて", "*.*")])
+        if not path:
+            return
+        try:
+            cfg, warnings = config.load(path)
+        except (ValueError, OSError) as e:
+            messagebox.showerror("読み込みエラー", str(e))
+            return
+        self._apply_config(cfg)
+        self._autosave()
+        msg = f"{len(cfg['targets'])}件のターゲットを読み込みました"
+        self.status_var.set(msg)
+        if warnings:
+            messagebox.showwarning("設定の読み込み", msg + "\n\n" + "\n".join(warnings))
+
+    def open_config_dir(self):
+        self._open_folder(os.path.dirname(self.config_path))
+
+    def _on_graph_option(self):
+        self._draw_graph()
+        self._schedule_autosave()
 
     # ---- 測定制御 ----
     def toggle(self):
@@ -354,7 +508,9 @@ class App:
                 self._apply_logging()
 
     def open_log_dir(self):
-        path = self.log_dir_var.get()
+        self._open_folder(self.log_dir_var.get())
+
+    def _open_folder(self, path):
         try:
             os.makedirs(path, exist_ok=True)
             if core.IS_WINDOWS:
@@ -487,17 +643,17 @@ class App:
                 tag = ("warn",)
             if self.tree.exists(t.id):
                 self.tree.item(t.id, tags=tag, values=(
-                    t.label, t.mode, state, s["sent"], s["lost"],
+                    t.label, t.mode, self._conf_text(t), state, s["sent"], s["lost"],
                     f"{s['loss']:.1f}%", f"{s['recent_loss']:.1f}%",
                     f(s["last"]), f(s["avg"]),
                     f"{f(s['min'])} / {f(s['max'])}", f(s["jitter"]), s["max_burst"],
                 ))
         return snaps
 
-    def _selected_target(self):
+    def _selected_target(self, fallback=True):
         sel = self.tree.selection()
         if not sel:
-            return self.targets[0] if self.targets else None
+            return self.targets[0] if (fallback and self.targets) else None
         return self._target_by_id(sel[0])
 
     def _draw_graph(self):
@@ -555,6 +711,7 @@ class App:
                 c.create_oval(x - 2, y - 2, x + 2, y + 2, fill=COLORS["line"], outline="")
 
     def _on_close(self):
+        self._autosave()
         for t in self.targets:
             t.stop()
         if self.logger is not None:
