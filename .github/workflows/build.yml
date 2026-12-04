@@ -52,7 +52,7 @@ jobs:
         run: |
           pyi-archive_viewer --list dist/PacketLossMonitor.exe > archive.txt
           grep -i "icon" archive.txt || true   # 失敗時の調査用に該当行を表示
-          grep -qE "plmon.assets.icon\.png" archive.txt
+          grep -qE "plmon.+assets.+icon\.png" archive.txt  # 一覧では \\ が2文字で出る
       - name: Smoke test (exe starts)
         shell: pwsh
         run: |
