@@ -1,13 +1,14 @@
 """Tkinter GUI。測定は plmon.core のワーカースレッドが行い、UI は 500ms ごとに統計を読むだけ。"""
 
 import os
+import queue
 import threading
 from datetime import datetime
 
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from . import core
+from . import alerts, core
 from .csvlog import export_csv
 from .graph import format_tick, nice_ticks
 
@@ -21,6 +22,7 @@ COLORS = {
     "sub": "#6b7280",
     "ok": "#16a34a",
     "warn": "#d97706",
+    "alert_bg": "#fee2e2",
 }
 TICK_MS = 500
 
@@ -36,6 +38,9 @@ class App:
         self.targets = []
         self.running = False
         self._after_ids = {}
+        self._ui_queue = queue.Queue()  # ワーカースレッド -> UI スレッドへの依頼
+        self.alerts = alerts.AlertMonitor()
+        self.history_win = None
         self.graph_span = tk.IntVar(value=120)
 
         self._build_ui()
@@ -95,8 +100,25 @@ class App:
         self.start_btn.pack(side="left")
         ttk.Button(ctrl, text="統計リセット", command=self.reset_stats).pack(side="left", padx=6)
         ttk.Button(ctrl, text="CSV保存", command=self.save_csv).pack(side="left")
+
+        # ステータスバー（ウィンドウ最下部）
+        sbar = ttk.Frame(self.root, padding=(10, 2))
+        sbar.pack(side="bottom", fill="x")
         self.status_var = tk.StringVar(value="停止中")
-        ttk.Label(ctrl, textvariable=self.status_var, foreground=COLORS["sub"]).pack(side="right")
+        ttk.Label(sbar, textvariable=self.status_var, foreground=COLORS["sub"]).pack(side="left")
+
+        ttk.Separator(ctrl, orient="vertical").pack(side="left", fill="y", padx=10)
+        ttk.Label(ctrl, text="アラート: 直近損失率").pack(side="left")
+        self.threshold_var = tk.StringVar(value="5")
+        ttk.Spinbox(ctrl, from_=0.1, to=100, increment=1, textvariable=self.threshold_var,
+                    width=5).pack(side="left", padx=2)
+        ttk.Label(ctrl, text="% 以上").pack(side="left")
+        self.notify_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(ctrl, text="デスクトップ通知", variable=self.notify_var).pack(side="left", padx=(8, 0))
+        self.sound_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(ctrl, text="音", variable=self.sound_var).pack(side="left", padx=(4, 0))
+        self.history_btn = ttk.Button(ctrl, text="アラート履歴", command=self.show_alert_history)
+        self.history_btn.pack(side="left", padx=6)
 
         cols = ("target", "mode", "state", "sent", "lost", "loss", "recent", "last", "avg",
                 "minmax", "jitter", "burst")
@@ -110,6 +132,16 @@ class App:
             self.tree.column(c, width=w, anchor="w" if c == "target" else "center")
         self.tree.tag_configure("bad", foreground=COLORS["loss"])
         self.tree.tag_configure("warn", foreground=COLORS["warn"])
+        self.tree.tag_configure("alert", foreground=COLORS["loss"], background=COLORS["alert_bg"])
+
+        # アラート中だけ表示するバナー
+        self.banner = tk.Frame(self.root, bg=COLORS["alert_bg"], highlightthickness=1,
+                               highlightbackground=COLORS["loss"])
+        self.banner_var = tk.StringVar()
+        tk.Label(self.banner, textvariable=self.banner_var, bg=COLORS["alert_bg"],
+                 fg=COLORS["loss"], anchor="w", justify="left",
+                 font=("TkDefaultFont", 10, "bold")).pack(side="left", fill="x", expand=True,
+                                                          padx=8, pady=4)
         self.tree.pack(fill="x", padx=10, pady=10)
         self.tree.bind("<<TreeviewSelect>>", lambda e: self._draw_graph())
 
@@ -124,7 +156,7 @@ class App:
 
         self.canvas = tk.Canvas(self.root, bg=COLORS["panel"], highlightthickness=1,
                                 highlightbackground=COLORS["grid"])
-        self.canvas.pack(fill="both", expand=True, padx=10, pady=(4, 10))
+        self.canvas.pack(fill="both", expand=True, padx=10, pady=(4, 4))
         self.canvas.bind("<Configure>", lambda e: self._draw_graph())
 
     # ---- 入力値 ----
@@ -146,6 +178,9 @@ class App:
 
     def _window(self):
         return self._num(self.window_var, 100, 10, 5000, int)
+
+    def _threshold(self):
+        return self._num(self.threshold_var, 5.0, 0.1, 100.0)
 
     def _debounce(self, key, func, ms=600):
         """入力途中の値で何度も再始動しないよう、入力が止まってから反映する。"""
@@ -197,7 +232,9 @@ class App:
         if t:
             t.stop()
             self.targets.remove(t)
+            self.alerts.forget(t.id)
         self.tree.delete(sel[0])
+        self._update_banner()
         self._draw_graph()
 
     # ---- 測定制御 ----
@@ -206,6 +243,8 @@ class App:
             for t in self.targets:
                 t.stop()
             self.running = False
+            self.alerts.clear()
+            self._update_banner()
             self.start_btn.config(text="▶ 測定開始")
             self.status_var.set("停止中")
         else:
@@ -221,6 +260,8 @@ class App:
     def reset_stats(self):
         for t in self.targets:
             t.stats.reset()
+        self.alerts.clear()
+        self._update_banner()
         self._refresh()
         self._draw_graph()
 
@@ -242,7 +283,7 @@ class App:
                 msg, err = f"保存しました: {os.path.basename(path)}（{n}件）", None
             except OSError as e:
                 msg, err = "保存に失敗しました", str(e)
-            self.root.after(0, lambda: self._save_done(msg, err))
+            self._ui_queue.put(lambda: self._save_done(msg, err))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -253,17 +294,104 @@ class App:
 
     # ---- 表示更新 ----
     def _tick(self):
-        self._refresh()
+        self._drain_ui_queue()
+        snaps = self._refresh()
+        self._check_alerts(snaps)
         self._draw_graph()
         self.root.after(TICK_MS, self._tick)
 
+    def _drain_ui_queue(self):
+        while True:
+            try:
+                func = self._ui_queue.get_nowait()
+            except queue.Empty:
+                return
+            func()
+
+    # ---- アラート ----
+    def _check_alerts(self, snaps):
+        self.alerts.threshold = self._threshold()
+        self.alerts.min_samples = min(10, self._window())
+        if not self.running:
+            return
+        for t in self.targets:
+            ev = self.alerts.evaluate(t.id, t.label, snaps[t.id])
+            if ev:
+                self._on_alert_event(ev)
+        self._update_banner(snaps)
+
+    def _on_alert_event(self, ev):
+        title, msg = alerts.describe(ev)
+        self.status_var.set(f"{datetime.fromtimestamp(ev.ts):%H:%M:%S} {title}")
+        if ev.kind == alerts.RAISED and self.sound_var.get():
+            self.root.bell()
+        if self.notify_var.get():
+            def done(ok):
+                if not ok:
+                    self._ui_queue.put(lambda: self.status_var.set(
+                        "デスクトップ通知を送れませんでした（画面上のアラートは有効です）"))
+            alerts.send_notification(title, msg, on_done=done)
+        self._refresh_history_window()
+
+    def _update_banner(self, snaps=None):
+        active = [t for t in self.targets if t.id in self.alerts.active]
+        self.history_btn.config(text=f"アラート履歴 ({len(self.alerts.history)})")
+        if not active:
+            self.banner.pack_forget()
+            return
+        parts = []
+        for t in active:
+            loss = snaps[t.id]["recent_loss"] if snaps else self.alerts.active[t.id].loss
+            since = datetime.fromtimestamp(self.alerts.active[t.id].ts).strftime("%H:%M:%S")
+            parts.append(f"{t.label} {loss:.1f}%（{since}〜）")
+        self.banner_var.set(f"⚠ パケットロス警告（しきい値 {self._threshold():g}%）:  " + "  /  ".join(parts))
+        if not self.banner.winfo_ismapped():
+            self.banner.pack(fill="x", padx=10, pady=(8, 0), before=self.tree)
+
+    def show_alert_history(self):
+        if self.history_win and self.history_win.winfo_exists():
+            self.history_win.lift()
+            return
+        win = tk.Toplevel(self.root)
+        win.title("アラート履歴")
+        win.geometry("620x320")
+        cols = ("time", "kind", "target", "loss", "threshold")
+        tv = ttk.Treeview(win, columns=cols, show="headings")
+        for c, h, w in zip(cols, ("時刻", "種別", "ターゲット", "直近損失率", "しきい値"),
+                           (150, 60, 200, 90, 80)):
+            tv.heading(c, text=h)
+            tv.column(c, width=w, anchor="w" if c == "target" else "center")
+        tv.tag_configure(alerts.RAISED, foreground=COLORS["loss"])
+        tv.tag_configure(alerts.CLEARED, foreground=COLORS["ok"])
+        sb = ttk.Scrollbar(win, orient="vertical", command=tv.yview)
+        tv.configure(yscrollcommand=sb.set)
+        tv.pack(side="left", fill="both", expand=True, padx=(8, 0), pady=8)
+        sb.pack(side="left", fill="y", pady=8, padx=(0, 8))
+        self.history_win, self.history_tree = win, tv
+        self._refresh_history_window()
+
+    def _refresh_history_window(self):
+        if not (self.history_win and self.history_win.winfo_exists()):
+            return
+        tv = self.history_tree
+        tv.delete(*tv.get_children())
+        for ev in reversed(self.alerts.history):  # 新しい順
+            tv.insert("", "end", tags=(ev.kind,), values=(
+                datetime.fromtimestamp(ev.ts).strftime("%Y-%m-%d %H:%M:%S"),
+                "発生" if ev.kind == alerts.RAISED else "復旧",
+                ev.label, f"{ev.loss:.1f}%", f"{ev.threshold:g}%"))
+
     def _refresh(self):
         f = lambda v: "-" if v is None else f"{v:.1f}"
+        snaps = {}
+        threshold = self._threshold()
         for t in self.targets:
-            s = t.stats.snapshot()
+            s = snaps[t.id] = t.stats.snapshot()
             state = {None: "-", True: "OK", False: "LOSS"}[s["last_ok"]]
             tag = ()
-            if s["recent_loss"] >= 5:
+            if t.id in self.alerts.active:
+                tag = ("alert",)
+            elif s["recent_loss"] >= threshold:
                 tag = ("bad",)
             elif s["recent_loss"] > 0:
                 tag = ("warn",)
@@ -274,6 +402,7 @@ class App:
                     f(s["last"]), f(s["avg"]),
                     f"{f(s['min'])} / {f(s['max'])}", f(s["jitter"]), s["max_burst"],
                 ))
+        return snaps
 
     def _selected_target(self):
         sel = self.tree.selection()
@@ -297,7 +426,7 @@ class App:
         self.graph_title.set(
             f"{t.label}  レイテンシ推移（赤線＝パケットロス） 直近損失率 {s['recent_loss']:.1f}%")
 
-        ml, mr, mt, mb = 56, 15, 12, 24
+        ml, mr, mt, mb = 56, 15, 20, 24
         pw, ph = w - ml - mr, h - mt - mb
         rtts = [r for _, r in data if r is not None]
         ymax, ystep = nice_ticks(max(rtts) * 1.1 if rtts else 10)
@@ -310,7 +439,7 @@ class App:
             c.create_line(ml, y, w - mr, y, fill=COLORS["grid"])
             c.create_text(ml - 6, y, text=format_tick(v, ystep), anchor="e",
                           fill=COLORS["sub"], font=("TkDefaultFont", 8))
-        c.create_text(12, mt + ph / 2, text="ms", fill=COLORS["sub"], font=("TkDefaultFont", 8))
+        c.create_text(ml - 6, 3, text="ms", anchor="ne", fill=COLORS["sub"], font=("TkDefaultFont", 8))
 
         if not data:
             return
