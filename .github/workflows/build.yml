@@ -109,7 +109,8 @@ jobs:
         with:
           path: assets
           merge-multiple: true
-      - name: Create or update release
+      - name: Decide tag and whether the release exists
+        id: rel
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -118,17 +119,35 @@ jobs:
           else
             TAG="v$(python3 -c 'import plmon; print(plmon.__version__)')"
           fi
-          ls -la assets
-          if ! gh release view "$TAG" > /dev/null 2>&1; then
-            gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --generate-notes assets/*
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
           else
-            existing=$(gh release view "$TAG" --json assets -q '.assets[].name')
-            for f in assets/*; do
-              name=$(basename "$f")
-              if grep -qxF "$name" <<< "$existing"; then
-                echo "skip (already attached): $name"
-              else
-                gh release upload "$TAG" "$f"
-              fi
-            done
+            echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
+          ls -la assets
+      # 新規作成（タグも作成）。v1.0.0 で実績のあるアクションを使う
+      - name: Create release
+        if: steps.rel.outputs.exists == 'false'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.rel.outputs.tag }}
+          name: ${{ steps.rel.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          files: assets/*
+      # 既にあれば、まだ載っていないファイルだけ追加（既存のファイルは置き換えない）
+      - name: Attach missing assets
+        if: steps.rel.outputs.exists == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.rel.outputs.tag }}
+        run: |
+          existing=$(gh release view "$TAG" --json assets -q '.assets[].name')
+          for f in assets/*; do
+            name=$(basename "$f")
+            if grep -qxF "$name" <<< "$existing"; then
+              echo "skip (already attached): $name"
+            else
+              gh release upload "$TAG" "$f"
+            fi
+          done
