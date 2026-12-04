@@ -120,7 +120,17 @@ def test_parse_ping_output_over_timeout_is_loss():
 
 def test_decode_output_japanese_cp932():
     raw = "8.8.8.8 からの応答: バイト数 =32 時間 =15ms TTL=117".encode("cp932")
-    assert core.parse_ping_output(core.decode_output(raw)).rtt == 15.0
+    # 日本語版 Windows の OEM コードページ
+    assert core.parse_ping_output(core.decode_output(raw, ["cp932"])).rtt == 15.0
+    # UTF-8 で読めなければ cp932 にフォールバック
+    assert core.parse_ping_output(core.decode_output(raw, ["utf-8", "cp932"])).rtt == 15.0
+
+
+def test_candidate_encodings_prefer_oem_on_windows(monkeypatch):
+    if not core.IS_WINDOWS:
+        pytest.skip("Windows only")
+    import ctypes
+    assert core._candidate_encodings()[0] == "cp%d" % ctypes.windll.kernel32.GetOEMCP()
 
 
 def test_ping_once_localhost():
@@ -176,7 +186,8 @@ def test_tcp_once_open(tcp_server):
 
 
 def test_tcp_once_refused():
-    assert core.tcp_once("127.0.0.1", closed_port(), 1000) == ProbeResult(None, "refused")
+    # Windows は閉じたポートでも SYN を再送するため拒否まで約2秒かかる
+    assert core.tcp_once("127.0.0.1", closed_port(), 3000) == ProbeResult(None, "refused")
 
 
 def test_tcp_once_dns_failure(monkeypatch):

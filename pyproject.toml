@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "packet-loss-monitor"
+dynamic = ["version"]
+description = "パケットロス・レイテンシを継続測定するデスクトップアプリ（ICMP / TCP）"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = []  # 標準ライブラリのみ
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Environment :: X11 Applications :: Tk",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Topic :: System :: Networking :: Monitoring",
+]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.gui-scripts]
+# Windows ではコンソール窓を出さない起動用 .exe が Scripts フォルダに作られる
+packet-loss-monitor = "plmon.launcher:main"
+
+[tool.setuptools]
+packages = ["plmon"]
+
+[tool.setuptools.dynamic]
+version = { attr = "plmon.__version__" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -10,7 +10,7 @@ from datetime import datetime
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from . import alerts, config, core
+from . import __version__, alerts, config, core
 from .csvlog import DailyCsvLogger, default_log_dir, export_csv
 from .graph import (build_series, count_ticks, format_tick, format_time_tick, nice_ticks,
                     select_history, time_ticks)
@@ -36,7 +36,7 @@ SERIES_COLORS = ("#2563eb", "#ea580c", "#059669", "#9333ea", "#0891b2", "#ca8a04
 class App:
     def __init__(self, root, config_path=None):
         self.root = root
-        root.title("Packet Loss Monitor")
+        root.title(f"Packet Loss Monitor {__version__}")
         root.geometry("1080x720")
         root.minsize(900, 600)
         root.configure(bg=COLORS["bg"])
@@ -850,7 +850,7 @@ class App:
             c.create_line(ml, y, w - mr, y, fill=COLORS["grid"])
             c.create_text(ml - 6, y, text=format_tick(v, ystep), anchor="e",
                           fill=COLORS["sub"], font=font)
-        c.create_text(ml - 6, 3, text="ms", anchor="ne", fill=COLORS["sub"], font=font)
+        c.create_text(ml + 4, 3, text="ms", anchor="nw", fill=COLORS["sub"], font=font)
         # X軸
         if unit == "minutes":
             t0 = now - span * 60

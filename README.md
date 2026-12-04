@@ -5,13 +5,36 @@
 - Python 3.9 以上（Windows / macOS は python.org のインストーラ版。Tkinter が同梱されています）
 - Windows / macOS / Linux 対応。日本語版 Windows の ping 出力（cp932）にも対応
 
-## 起動
+## インストール
 
+### A. Windows 用 exe（Python 不要）
+GitHub Actions がビルドした `PacketLossMonitor.exe` をダウンロードして、好きなフォルダに置いて実行します。インストーラは不要です。設定とログはユーザーフォルダに保存されます。
+
+- 署名していない exe なので、初回は SmartScreen の警告が出ることがあります（「詳細情報」→「実行」）。
+- 入手場所: GitHub の **Releases**（`v1.0.0` などのタグを push したときに作られる）、または **Actions** の実行結果の Artifacts。
+
+### B. pip でインストール（Python 3.9 以上）
+```bash
+pip install packet_loss_monitor-1.0.0-py3-none-any.whl
+```
+GitHub に置いた場合は、`pip install git+https://github.com/<ユーザー>/<リポジトリ>.git` でもインストールできます。
+
+インストールすると `packet-loss-monitor` コマンドで起動できます（Windows ではコンソール窓は出ません。`Scripts\packet-loss-monitor.exe` へのショートカットをデスクトップに作ると便利です）。
+アンインストールは `pip uninstall packet-loss-monitor` です。
+
+### C. ソースから直接
 ```bash
 python packet_loss_monitor.py
 ```
 
-（`python -m plmon` でも起動できます。Windows でコンソールを出したくない場合は `pythonw packet_loss_monitor.py`）
+## ビルド
+
+```bash
+pip install build pyinstaller
+python -m build                      # dist/ に .whl と .tar.gz
+pyinstaller --onefile --windowed --name PacketLossMonitor --paths . packet_loss_monitor.py
+```
+exe は、ビルドしたのと同じ OS 向けにしか作れません（Windows 用 exe は Windows 上でビルドする）。`.github/workflows/build.yml` は、push のたびに Windows / macOS / Linux × Python 3.9 / 3.12 でテストし、Windows 上で exe と wheel をビルドします。`v*` のタグを push すると、それらを Release に添付します。
 
 ## 測定方式
 
@@ -46,8 +69,11 @@ python packet_loss_monitor.py
 ## 構成
 
 ```
-packet_loss_monitor.py  起動スクリプト
+packet_loss_monitor.py  起動スクリプト（ソースから直接起動する場合）
+pyproject.toml          パッケージ定義（pip install / python -m build）
+.github/workflows/      テストと Windows exe ビルドの CI
 plmon/
+  launcher.py エントリポイント（Python / Tkinter の確認）
   core.py     入力検証、ping / TCP 測定、統計 (Stats)、測定スレッド (Target)
   alerts.py   しきい値判定 (AlertMonitor)、デスクトップ通知
   csvlog.py   CSV 保存、日付ローテーションの自動ログ (DailyCsvLogger)

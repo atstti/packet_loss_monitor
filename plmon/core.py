@@ -150,8 +150,9 @@ def _candidate_encodings():
     return list(dict.fromkeys(e for e in encs if e))
 
 
-def decode_output(data: bytes) -> str:
-    for enc in _candidate_encodings():
+def decode_output(data: bytes, encodings=None) -> str:
+    """ping 出力をデコード。Windows は OEM コードページ（日本語版なら cp932）を優先。"""
+    for enc in encodings or _candidate_encodings():
         try:
             return data.decode(enc)
         except (UnicodeDecodeError, LookupError):

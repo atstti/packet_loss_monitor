@@ -1,3 +1,3 @@
-from plmon.gui import main
+from plmon.launcher import main
 
 main()
