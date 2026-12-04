@@ -26,10 +26,10 @@ test = ["pytest"]
 packet-loss-monitor = "plmon.launcher:main"
 
 [tool.setuptools]
-packages = ["plmon"]
+packages = ["plmon", "plmon.assets"]
 
 [tool.setuptools.package-data]
-plmon = ["assets/*.png"]
+"plmon.assets" = ["*.png"]
 
 [tool.setuptools.dynamic]
 version = { attr = "plmon.__version__" }
