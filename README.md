@@ -13,6 +13,15 @@ GitHub Actions がビルドした `PacketLossMonitor.exe` をダウンロード�
 - 署名していない exe なので、初回は SmartScreen の警告が出ることがあります（「詳細情報」→「実行」）。
 - 入手場所: GitHub の **Releases**。`plmon/__init__.py` の `__version__` を上げて `main` に push すると、Actions がそのバージョンの Release（例 `v1.0.1`）を自動で作り、exe と wheel を添付します。
 
+### A'. Mac 用アプリ（Apple Silicon、Python 不要）
+Releases の `PacketLossMonitor-macOS-AppleSilicon.zip` をダウンロードして展開し、`PacketLossMonitor.app` を「アプリケーション」フォルダに移します。
+
+- Apple の署名・公証をしていないため、初回は「開けません」と表示されます。一度だけ次のどちらかで許可してください。
+  - 「システム設定」→「プライバシーとセキュリティ」の下の方にある「このまま開く」を押す（macOS 15 以降はこの方法）
+  - ターミナルで `xattr -dr com.apple.quarantine /Applications/PacketLossMonitor.app` を実行する
+- Intel Mac では、下の B（pip）を使ってください。
+- デスクトップ通知は初回に「通知を許可しますか」と聞かれることがあります（通知は「スクリプトエディタ」の名前で届きます）。
+
 ### B. pip でインストール（Python 3.9 以上）
 ```bash
 pip install packet_loss_monitor-1.0.0-py3-none-any.whl
@@ -34,7 +43,7 @@ pip install build pyinstaller
 python -m build                      # dist/ に .whl と .tar.gz
 pyinstaller --onefile --windowed --name PacketLossMonitor --paths . packet_loss_monitor.py
 ```
-exe は、ビルドしたのと同じ OS 向けにしか作れません（Windows 用 exe は Windows 上でビルドする）。`.github/workflows/build.yml` は、push のたびに Windows / macOS / Linux × Python 3.9 / 3.12 でテストし、Windows 上で exe と wheel をビルドします。`main` への push でそのバージョンの Release が無ければ自動で作成し、それらを添付します（`v*` タグの push でも可）。
+exe は、ビルドしたのと同じ OS 向けにしか作れません（Windows 用 exe は Windows 上でビルドする）。`.github/workflows/build.yml` は、push のたびに Windows / macOS / Linux × Python 3.9 / 3.12 でテストし、Windows 上で exe と wheel を、Mac（Apple Silicon）上で .app をビルドします。`main` への push でそのバージョンの Release が無ければ自動で作成し、それらを添付します（`v*` タグの push でも可）。
 
 ## 測定方式
 
