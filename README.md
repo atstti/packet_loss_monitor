@@ -11,7 +11,7 @@
 GitHub Actions がビルドした `PacketLossMonitor.exe` をダウンロードして、好きなフォルダに置いて実行します。インストーラは不要です。設定とログはユーザーフォルダに保存されます。
 
 - 署名していない exe なので、初回は SmartScreen の警告が出ることがあります（「詳細情報」→「実行」）。
-- 入手場所: GitHub の **Releases**（`v1.0.0` などのタグを push したときに作られる）、または **Actions** の実行結果の Artifacts。
+- 入手場所: GitHub の **Releases**。`plmon/__init__.py` の `__version__` を上げて `main` に push すると、Actions がそのバージョンの Release（例 `v1.0.1`）を自動で作り、exe と wheel を添付します。
 
 ### B. pip でインストール（Python 3.9 以上）
 ```bash
@@ -34,7 +34,7 @@ pip install build pyinstaller
 python -m build                      # dist/ に .whl と .tar.gz
 pyinstaller --onefile --windowed --name PacketLossMonitor --paths . packet_loss_monitor.py
 ```
-exe は、ビルドしたのと同じ OS 向けにしか作れません（Windows 用 exe は Windows 上でビルドする）。`.github/workflows/build.yml` は、push のたびに Windows / macOS / Linux × Python 3.9 / 3.12 でテストし、Windows 上で exe と wheel をビルドします。`v*` のタグを push すると、それらを Release に添付します。
+exe は、ビルドしたのと同じ OS 向けにしか作れません（Windows 用 exe は Windows 上でビルドする）。`.github/workflows/build.yml` は、push のたびに Windows / macOS / Linux × Python 3.9 / 3.12 でテストし、Windows 上で exe と wheel をビルドします。`main` への push でそのバージョンの Release が無ければ自動で作成し、それらを添付します（`v*` タグの push でも可）。
 
 ## 測定方式
 
