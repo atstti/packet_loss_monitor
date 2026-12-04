@@ -1,6 +1,5 @@
 import base64
 
-import pytest
 
 from plmon import alerts
 from plmon.alerts import CLEARED, RAISED, AlertMonitor

@@ -15,21 +15,20 @@ Packet Loss Monitor - パケットロス測定デスクトップアプリ
   example.com:443 / [2001:db8::1]:443     -> TCP（ポート指定は TCP のみ）
 """
 
+import importlib.util
 import sys
 
 
 def main():
-    try:
-        import tkinter  # noqa: F401
-    except ImportError:
+    if sys.version_info < (3, 9):
+        raise SystemExit("Python 3.9 以上が必要です")
+    if importlib.util.find_spec("tkinter") is None:
         raise SystemExit(
             "Tkinter が見つかりません。\n"
             "  Windows/macOS: python.org のインストーラ版 Python を使ってください\n"
             "  Debian/Ubuntu: sudo apt install python3-tk\n"
             "  macOS(Homebrew): brew install python-tk"
         )
-    if sys.version_info < (3, 9):
-        raise SystemExit("Python 3.9 以上が必要です")
     from plmon.gui import main as gui_main
     gui_main()
 
