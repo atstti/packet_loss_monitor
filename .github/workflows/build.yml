@@ -15,12 +15,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-22.04]  # 24.04 には Python 3.9 の配布が無い
+        os: [windows-latest, ubuntu-22.04]  # 24.04 には Python 3.9 の配布が無い
         python: ["3.9", "3.12"]
-        exclude:
-          # Mac の実行環境は混みやすいので台数を抑える（3.9 互換は Windows / Linux で確認）
-          - os: macos-latest
-            python: "3.9"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15  # ランナーが固まっても長時間待たない
     steps:
@@ -28,6 +24,18 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
+      - run: python -m pip install pytest
+      - run: python -m pytest -q
+
+  # Mac は実行環境が混みやすいので別系統にする（Mac が遅れても Windows 版は出せる）
+  test-macos:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - run: python -m pip install pytest
       - run: python -m pytest -q
 
@@ -72,7 +80,7 @@ jobs:
             dist/*.whl
 
   build-macos:
-    needs: test
+    needs: test-macos
     runs-on: macos-latest  # Apple Silicon (arm64)
     timeout-minutes: 30
     steps:
@@ -110,16 +118,18 @@ jobs:
 
   # main への push で、そのバージョン（plmon/__init__.py）の Release が無ければ作る（タグも作成）。
   # 既にあれば、まだ載っていないファイルだけを追加する（既存のファイルは置き換えない）。
-  release:
-    needs: [build-windows, build-macos]
+  release-windows:
+    needs: build-windows
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.rel.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
+          name: windows
           path: assets
-          merge-multiple: true
       - name: Decide tag and whether the release exists
         id: rel
         env:
@@ -146,19 +156,26 @@ jobs:
           name: ${{ steps.rel.outputs.tag }}
           target_commitish: ${{ github.sha }}
           files: assets/*
-      # 既にあれば、まだ載っていないファイルだけ追加（既存のファイルは置き換えない）
       - name: Attach missing assets
         if: steps.rel.outputs.exists == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.rel.outputs.tag }}
-        run: |
-          existing=$(gh release view "$TAG" --json assets -q '.assets[].name')
-          for f in assets/*; do
-            name=$(basename "$f")
-            if grep -qxF "$name" <<< "$existing"; then
-              echo "skip (already attached): $name"
-            else
-              gh release upload "$TAG" "$f"
-            fi
-          done
+        run: .github/scripts/attach_missing.sh "${{ steps.rel.outputs.tag }}" assets
+
+  # Mac 版は、Windows 側が作った（または既にある）Release に追加するだけ
+  release-macos:
+    needs: [build-macos, release-windows]
+    if: >-
+      always() && needs.build-macos.result == 'success' &&
+      needs.release-windows.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos
+          path: assets
+      - name: Attach missing assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/attach_missing.sh "${{ needs.release-windows.outputs.tag }}" assets
