@@ -4,6 +4,7 @@ import os
 import queue
 import subprocess
 import threading
+import time
 from datetime import datetime
 
 import tkinter as tk
@@ -11,7 +12,8 @@ from tkinter import filedialog, messagebox, ttk
 
 from . import alerts, config, core
 from .csvlog import DailyCsvLogger, default_log_dir, export_csv
-from .graph import format_tick, nice_ticks
+from .graph import (build_series, count_ticks, format_tick, format_time_tick, nice_ticks,
+                    select_history, time_ticks)
 
 COLORS = {
     "bg": "#f6f7f9",
@@ -196,10 +198,19 @@ class App:
         gbar.pack(fill="x")
         self.graph_title = tk.StringVar(value="（ターゲットを選択するとグラフが表示されます）")
         ttk.Label(gbar, textvariable=self.graph_title).pack(side="left")
-        for n in (600, 300, 120, 60):  # side=right で並べるので逆順に pack → 画面上は昇順
-            ttk.Radiobutton(gbar, text=f"{n}回", value=n, variable=self.graph_span,
-                            command=self._on_graph_option).pack(side="right")
+        # 表示範囲: [直近N回 | 直近N分] + 範囲
+        self.span_text_var = tk.StringVar()
+        self.span_cb = ttk.Combobox(gbar, textvariable=self.span_text_var, width=7,
+                                    state="readonly")
+        self.span_cb.pack(side="right")
+        self.span_cb.bind("<<ComboboxSelected>>", lambda e: self._on_span_selected())
+        self.unit_var = tk.StringVar(value="count")
+        ttk.Radiobutton(gbar, text="時間", value="minutes", variable=self.unit_var,
+                        command=self._on_unit_changed).pack(side="right", padx=(0, 6))
+        ttk.Radiobutton(gbar, text="回数", value="count", variable=self.unit_var,
+                        command=self._on_unit_changed).pack(side="right")
         ttk.Label(gbar, text="表示範囲:").pack(side="right", padx=(0, 4))
+        self._sync_span_widgets()
 
         self.canvas = tk.Canvas(self.root, bg=COLORS["panel"], highlightthickness=1,
                                 highlightbackground=COLORS["grid"])
@@ -340,6 +351,7 @@ class App:
             self.log_enabled_var.set(cfg["log"]["enabled"])
             self.graph_unit = cfg["graph"]["unit"]
             self.graph_span.set(cfg["graph"]["span"])
+            self._sync_span_widgets()
             for td in cfg["targets"]:
                 self._add_target_obj(td["host"], td["mode"], td["port"], td["interval"],
                                      td["timeout_ms"])
@@ -414,6 +426,31 @@ class App:
 
     def open_config_dir(self):
         self._open_folder(os.path.dirname(self.config_path))
+
+    # ---- グラフの表示範囲 ----
+    @staticmethod
+    def _span_label(unit, n):
+        return f"{n}回" if unit == "count" else f"{n}分"
+
+    def _sync_span_widgets(self):
+        unit = self.graph_unit
+        choices = config.SPAN_CHOICES[unit]
+        if self.graph_span.get() not in choices:
+            self.graph_span.set(choices[1])
+        self.unit_var.set(unit)
+        self.span_cb.config(values=[self._span_label(unit, n) for n in choices])
+        self.span_text_var.set(self._span_label(unit, self.graph_span.get()))
+
+    def _on_unit_changed(self):
+        self.graph_unit = self.unit_var.get()
+        self._sync_span_widgets()
+        self._on_graph_option()
+
+    def _on_span_selected(self):
+        idx = self.span_cb.current()
+        if idx >= 0:
+            self.graph_span.set(config.SPAN_CHOICES[self.graph_unit][idx])
+        self._on_graph_option()
 
     def _on_graph_option(self):
         self._draw_graph()
@@ -656,59 +693,78 @@ class App:
             return self.targets[0] if (fallback and self.targets) else None
         return self._target_by_id(sel[0])
 
+    GRAPH_MARGIN = (56, 15, 20, 26)  # left, right, top, bottom
+
     def _draw_graph(self):
         c = self.canvas
         c.delete("all")
-        t = self._selected_target()
         w, h = c.winfo_width(), c.winfo_height()
         if w < 100 or h < 80:
             return
+        t = self._selected_target()
         if t is None:
             self.graph_title.set("（ターゲットを追加してください）")
             return
-        n = self.graph_span.get()
-        data = t.stats.history_copy(n)
-        s = t.stats.snapshot()
-        self.graph_title.set(
-            f"{t.label}  レイテンシ推移（赤線＝パケットロス） 直近損失率 {s['recent_loss']:.1f}%")
-
-        ml, mr, mt, mb = 56, 15, 20, 24
+        unit, span, now = self.graph_unit, self.graph_span.get(), time.time()
+        ml, mr, mt, mb = self.GRAPH_MARGIN
         pw, ph = w - ml - mr, h - mt - mb
-        rtts = [r for _, r in data if r is not None]
-        ymax, ystep = nice_ticks(max(rtts) * 1.1 if rtts else 10)
 
-        # グリッド（見やすい刻みで）
-        nlines = int(round(ymax / ystep))
-        for i in range(nlines + 1):
+        data = select_history(t.stats, unit, span, now)
+        ser = build_series(data, unit, span, pw, now, gap_s=self._gap_seconds(t))
+        lost = sum(1 for _, r in data if r is None)
+        view_loss = f"{lost / len(data) * 100:.1f}%" if data else "-"
+        self.graph_title.set(f"{t.label}  レイテンシ推移（赤線＝パケットロス）  "
+                             f"表示範囲 {len(data)}回中 ロス {lost}回 ({view_loss})")
+
+        ymax, ystep = nice_ticks(ser.vmax * 1.1 if ser.vmax else 10)
+        self._draw_axes(c, w, ymax, ystep, unit, span, now)
+        loss_w = 1 if len(data) > pw else 2  # 1列に複数サンプルを集約しているときは細線
+        for x in ser.losses:
+            X = ml + x * pw
+            c.create_line(X, mt, X, mt + ph, fill=COLORS["loss"], width=loss_w)
+        self._draw_segments(c, ser.segments, ymax, COLORS["line"])
+
+    @staticmethod
+    def _gap_seconds(t):
+        """これ以上データが空いたら測定停止とみなして線を切る。"""
+        return max(3 * t.interval, t.interval + t.timeout_ms / 1000 + 2)
+
+    def _draw_segments(self, c, segments, ymax, color, width=2):
+        ml, mr, mt, mb = self.GRAPH_MARGIN
+        pw = c.winfo_width() - ml - mr
+        ph = c.winfo_height() - mt - mb
+        for seg in segments:
+            pts = [(ml + x * pw, mt + ph * (1 - min(r, ymax) / ymax)) for x, r in seg]
+            if len(pts) >= 2:
+                c.create_line(*[v for p in pts for v in p], fill=color, width=width)
+            else:  # 前後がロスの孤立点
+                x, y = pts[0]
+                c.create_oval(x - 2, y - 2, x + 2, y + 2, fill=color, outline="")
+
+    def _draw_axes(self, c, w, ymax, ystep, unit, span, now):
+        ml, mr, mt, mb = self.GRAPH_MARGIN
+        h = c.winfo_height()
+        pw, ph = w - ml - mr, h - mt - mb
+        font = ("TkDefaultFont", 8)
+        for i in range(int(round(ymax / ystep)) + 1):
             v = ystep * i
             y = mt + ph * (1 - v / ymax)
             c.create_line(ml, y, w - mr, y, fill=COLORS["grid"])
             c.create_text(ml - 6, y, text=format_tick(v, ystep), anchor="e",
-                          fill=COLORS["sub"], font=("TkDefaultFont", 8))
-        c.create_text(ml - 6, 3, text="ms", anchor="ne", fill=COLORS["sub"], font=("TkDefaultFont", 8))
-
-        if not data:
-            return
-        step = pw / max(n - 1, 1)
-        x0 = ml + pw - step * (len(data) - 1)  # 右詰めで新しいデータが右端
-        segs, seg = [], []
-        for i, (_, r) in enumerate(data):
-            x = x0 + step * i
-            if r is None:
-                if seg:
-                    segs.append(seg)
-                seg = []
-                c.create_line(x, mt, x, mt + ph, fill=COLORS["loss"], width=2)
-            else:
-                seg.append((x, mt + ph * (1 - r / ymax)))
-        if seg:
-            segs.append(seg)
-        for sg in segs:
-            if len(sg) >= 2:
-                c.create_line(*[v for p in sg for v in p], fill=COLORS["line"], width=2)
-            else:  # 前後がロスの孤立点
-                x, y = sg[0]
-                c.create_oval(x - 2, y - 2, x + 2, y + 2, fill=COLORS["line"], outline="")
+                          fill=COLORS["sub"], font=font)
+        c.create_text(ml - 6, 3, text="ms", anchor="ne", fill=COLORS["sub"], font=font)
+        # X軸
+        if unit == "minutes":
+            t0 = now - span * 60
+            ticks, step = time_ticks(t0, now)
+            xticks = [((tt - t0) / (span * 60), format_time_tick(tt, step)) for tt in ticks]
+        else:
+            xticks = count_ticks(span)
+        for x, label in xticks:
+            X = ml + x * pw
+            c.create_line(X, mt, X, mt + ph, fill=COLORS["grid"], dash=(2, 4))
+            anchor = "ne" if x > 0.97 else ("nw" if x < 0.03 else "n")
+            c.create_text(X, mt + ph + 4, text=label, anchor=anchor, fill=COLORS["sub"], font=font)
 
     def _on_close(self):
         self._autosave()
