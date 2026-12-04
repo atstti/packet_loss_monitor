@@ -17,6 +17,10 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest, ubuntu-22.04]  # 24.04 には Python 3.9 の配布が無い
         python: ["3.9", "3.12"]
+        exclude:
+          # Mac の実行環境は混みやすいので台数を抑える（3.9 互換は Windows / Linux で確認）
+          - os: macos-latest
+            python: "3.9"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15  # ランナーが固まっても長時間待たない
     steps:
