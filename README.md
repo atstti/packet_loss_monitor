@@ -43,7 +43,7 @@ pip install build pyinstaller
 python -m build                      # dist/ に .whl と .tar.gz
 pyinstaller --onefile --windowed --name PacketLossMonitor --paths . packet_loss_monitor.py
 ```
-exe は、ビルドしたのと同じ OS 向けにしか作れません（Windows 用 exe は Windows 上でビルドする）。`.github/workflows/build.yml` は、push のたびに Windows / macOS / Linux × Python 3.9 / 3.12 でテストし、Windows 上で exe と wheel を、Mac（Apple Silicon）上で .app をビルドします。`main` への push でそのバージョンの Release が無ければ自動で作成し、それらを添付します（`v*` タグの push でも可）。
+exe は、ビルドしたのと同じ OS 向けにしか作れません（Windows 用 exe は Windows 上でビルドする）。`.github/workflows/build.yml` の流れ: Windows / Linux × Python 3.9 / 3.12 でテスト → Windows 上で exe と wheel をビルド → Release を作成（そのバージョンの Release が既にあれば、足りないファイルだけ追加）。Mac は別系統で、テストと .app のビルドを1つのジョブで行い、できたものを同じ Release に追加します。Mac 側が遅れても Windows 版の公開は止まりません。
 
 ## 測定方式
 
