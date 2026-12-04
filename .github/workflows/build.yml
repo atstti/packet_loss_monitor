@@ -18,6 +18,7 @@ jobs:
         os: [windows-latest, macos-latest, ubuntu-22.04]  # 24.04 には Python 3.9 の配布が無い
         python: ["3.9", "3.12"]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15  # ランナーが固まっても長時間待たない
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -29,6 +30,7 @@ jobs:
   build-windows:
     needs: test
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -64,6 +66,7 @@ jobs:
   build-macos:
     needs: test
     runs-on: macos-latest  # Apple Silicon (arm64)
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
