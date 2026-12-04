@@ -129,7 +129,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: windows
-          path: assets
+          path: release-assets  # リポジトリの assets/（アイコン）と混ざらないように
       - name: Decide tag and whether the release exists
         id: rel
         env:
@@ -146,7 +146,7 @@ jobs:
           else
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
-          ls -la assets
+          ls -la release-assets
       # 新規作成（タグも作成）。v1.0.0 で実績のあるアクションを使う
       - name: Create release
         if: steps.rel.outputs.exists == 'false'
@@ -155,12 +155,24 @@ jobs:
           tag_name: ${{ steps.rel.outputs.tag }}
           name: ${{ steps.rel.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          files: assets/*
+          files: release-assets/*
+      # 配布物以外（誤って載ったファイル）を取り除く
+      - name: Remove stray assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.rel.outputs.tag }}
+        run: |
+          gh release view "$TAG" --json assets -q '.assets[].name' | while read -r name; do
+            case "$name" in
+              PacketLossMonitor.exe|*.whl|PacketLossMonitor-macOS-*.zip) ;;
+              *) echo "delete: $name"; gh release delete-asset "$TAG" "$name" -y ;;
+            esac
+          done
       - name: Attach missing assets
         if: steps.rel.outputs.exists == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/attach_missing.sh "${{ steps.rel.outputs.tag }}" assets
+        run: .github/scripts/attach_missing.sh "${{ steps.rel.outputs.tag }}" release-assets
 
   # Mac 版は、Windows 側が作った（または既にある）Release に追加するだけ
   release-macos:
@@ -174,8 +186,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: macos
-          path: assets
+          path: release-assets  # リポジトリの assets/（アイコン）と混ざらないように
       - name: Attach missing assets
         env:
           GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/attach_missing.sh "${{ needs.release-windows.outputs.tag }}" assets
+        run: .github/scripts/attach_missing.sh "${{ needs.release-windows.outputs.tag }}" release-assets
