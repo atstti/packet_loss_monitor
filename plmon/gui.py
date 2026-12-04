@@ -84,8 +84,8 @@ class App:
         style.configure("Treeview", rowheight=26)
         self._build_menu()
 
-        # 1行目: ターゲットの追加・編集
-        top = ttk.Frame(self.root, padding=(10, 10, 10, 6))
+        # 1行目: ターゲットの追加（Mac は部品が大きいので、1行に詰め込みすぎない）
+        top = ttk.Frame(self.root, padding=(10, 10, 10, 4))
         top.pack(fill="x")
         ttk.Label(top, text="ターゲット").pack(side="left")
         self.host_var = tk.StringVar()
@@ -98,17 +98,22 @@ class App:
         ttk.Label(top, text="ポート").pack(side="left", padx=(10, 2))
         self.port_var = tk.StringVar(value="443")
         ttk.Entry(top, textvariable=self.port_var, width=6).pack(side="left")
-        ttk.Label(top, text="間隔(秒)").pack(side="left", padx=(10, 2))
-        self.interval_var = tk.StringVar(value="1.0")
-        ttk.Spinbox(top, from_=0.2, to=3600, increment=0.1, textvariable=self.interval_var,
-                    width=5).pack(side="left")
-        ttk.Label(top, text="タイムアウト(ms)").pack(side="left", padx=(10, 2))
-        self.timeout_var = tk.StringVar(value="1000")
-        ttk.Spinbox(top, from_=100, to=10000, increment=100, textvariable=self.timeout_var,
-                    width=6).pack(side="left")
         ttk.Button(top, text="追加", width=6, command=self.add_target).pack(side="left", padx=(10, 0))
-        ttk.Button(top, text="選択に適用", width=10, command=self.apply_to_selected).pack(side="left", padx=4)
-        ttk.Button(top, text="削除", width=6, command=self.remove_target).pack(side="left")
+
+        # 1行目(続き): 間隔・タイムアウト（追加時の値 / 選択中ターゲットの変更）
+        conf = ttk.Frame(self.root, padding=(10, 0, 10, 6))
+        conf.pack(fill="x")
+        ttk.Label(conf, text="間隔(秒)").pack(side="left")
+        self.interval_var = tk.StringVar(value="1.0")
+        ttk.Spinbox(conf, from_=0.2, to=3600, increment=0.1, textvariable=self.interval_var,
+                    width=5).pack(side="left", padx=(4, 0))
+        ttk.Label(conf, text="タイムアウト(ms)").pack(side="left", padx=(10, 2))
+        self.timeout_var = tk.StringVar(value="1000")
+        ttk.Spinbox(conf, from_=100, to=10000, increment=100, textvariable=self.timeout_var,
+                    width=6).pack(side="left")
+        ttk.Button(conf, text="選択に適用", width=10, command=self.apply_to_selected).pack(side="left", padx=(10, 0))
+        ttk.Label(conf, text="← 一覧で選んだターゲットの間隔・タイムアウトを変更",
+                  foreground=COLORS["sub"]).pack(side="left", padx=6)
 
         # 2行目: 集計とアラート
         opt = ttk.Frame(self.root, padding=(10, 0, 10, 6))
@@ -139,15 +144,16 @@ class App:
         ttk.Checkbutton(logf, text="日付ごとにCSV保存", variable=self.log_enabled_var,
                         command=self._apply_logging).pack(side="left")
         self.log_dir_var = tk.StringVar(value=default_log_dir())
-        ttk.Entry(logf, textvariable=self.log_dir_var, width=40,
-                  state="readonly").pack(side="left", padx=6)
-        ttk.Button(logf, text="参照…", command=self.choose_log_dir).pack(side="left")
-        ttk.Button(logf, text="フォルダを開く", command=self.open_log_dir).pack(side="left", padx=4)
-        ttk.Label(logf, text="保持日数").pack(side="left", padx=(8, 2))
+        # 右側の部品を先に右詰めで配置し、保存先欄は残りの幅に合わせて伸び縮みさせる
+        ttk.Label(logf, text="(0=無期限)", foreground=COLORS["sub"]).pack(side="right", padx=2)
         self.retention_var = tk.StringVar(value="0")
         ttk.Spinbox(logf, from_=0, to=3650, increment=1, textvariable=self.retention_var,
-                    width=5).pack(side="left")
-        ttk.Label(logf, text="(0=無期限)", foreground=COLORS["sub"]).pack(side="left", padx=2)
+                    width=5).pack(side="right")
+        ttk.Label(logf, text="保持日数").pack(side="right", padx=(8, 2))
+        ttk.Button(logf, text="フォルダを開く", command=self.open_log_dir).pack(side="right", padx=4)
+        ttk.Button(logf, text="参照…", command=self.choose_log_dir).pack(side="right")
+        ttk.Entry(logf, textvariable=self.log_dir_var, width=10,
+                  state="readonly").pack(side="left", fill="x", expand=True, padx=6)
         self.retention_var.trace_add("write", lambda *a: self._apply_retention())
 
         # 設定変更は自動保存
@@ -162,6 +168,10 @@ class App:
         self.start_btn.pack(side="left")
         ttk.Button(ctrl, text="統計リセット", command=self.reset_stats).pack(side="left", padx=6)
         ttk.Button(ctrl, text="CSV保存", command=self.save_csv).pack(side="left")
+        ttk.Separator(ctrl, orient="vertical").pack(side="left", fill="y", padx=10)
+        ttk.Button(ctrl, text="選択したターゲットを削除", command=self.remove_target).pack(side="left")
+        ttk.Label(ctrl, text="（Delete キー / 右クリックでも可）",
+                  foreground=COLORS["sub"]).pack(side="left", padx=6)
 
         # ステータスバー（ウィンドウ最下部）
         sbar = ttk.Frame(self.root, padding=(10, 2))
@@ -197,6 +207,13 @@ class App:
                                                           padx=8, pady=4)
         self.tree.pack(fill="x", padx=10, pady=10)
         self.tree.bind("<<TreeviewSelect>>", lambda e: self._on_select())
+        self.tree.bind("<Delete>", lambda e: self.remove_target())
+        self.tree.bind("<BackSpace>", lambda e: self.remove_target())  # Mac の delete キー
+        self.row_menu = tk.Menu(self.root, tearoff=False)
+        self.row_menu.add_command(label="このターゲットを削除", command=self.remove_target)
+        # 右クリック: Windows/Linux は Button-3、Mac は Button-2 か Control+クリック
+        for seq in ("<Button-3>", "<Button-2>", "<Control-Button-1>"):
+            self.tree.bind(seq, self._on_row_context_menu)
 
         gbar = ttk.Frame(self.root, padding=(10, 0))
         gbar.pack(fill="x")
@@ -306,6 +323,18 @@ class App:
             self.interval_var.set(f"{t.interval:g}")
             self.timeout_var.set(str(t.timeout_ms))
         self._draw_graph()
+
+    def _on_row_context_menu(self, event):
+        row = self.tree.identify_row(event.y)
+        if not row:
+            return
+        self.tree.selection_set(row)
+        self.tree.focus(row)
+        try:
+            self.row_menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            self.row_menu.grab_release()
+        return "break"
 
     def _target_by_id(self, tid):
         return next((t for t in self.targets if t.id == tid), None)
